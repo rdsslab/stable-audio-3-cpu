@@ -1,0 +1,33 @@
+# API HTTP de stable-audio-3-cpu con Docker Compose.
+#
+#   mkdir -p salida          # carpeta donde quedan los WAV; créala tú para que sea tuya
+#   docker compose up -d
+#   curl -s http://127.0.0.1:8000/health
+#   docker compose logs -f   # progreso de cada generación
+#   docker compose down      # parar
+#
+# Opciones, como variables de entorno o en un archivo .env junto a este:
+#   PUID, PGID       usuario dueño de los archivos generados (por defecto 1000:1000; mira "id -u" e "id -g")
+#   SA3_THREADS      hilos de CPU por trabajo (por defecto 8; pon tus núcleos físicos)
+#   SA3_LOW_MEMORY   1 = usar menos memoria (por defecto 0)
+#   SA3_API_TOKEN    si se define, la API exige "Authorization: Bearer <valor>"
+services:
+  sa3-api:
+    image: edwinspire/stable-audio-3-cpu:latest
+    command: serve
+    user: "${PUID:-1000}:${PGID:-1000}"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - sa3-modelos:/data
+      - ./salida:/salida
+    environment:
+      SA3_THREADS: "${SA3_THREADS:-8}"
+      SA3_LOW_MEMORY: "${SA3_LOW_MEMORY:-0}"
+      SA3_API_TOKEN: "${SA3_API_TOKEN:-}"
+    # restart: unless-stopped   # quita la almohadilla para que arranque sola con el sistema
+
+volumes:
+  # Mismo volumen que usan los ejemplos con "docker run -v sa3-modelos:/data".
+  sa3-modelos:
+    name: sa3-modelos

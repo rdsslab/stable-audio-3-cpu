@@ -1,0 +1,5 @@
+# Solo hacen falta Dockerfile, constraints.txt y app/ para construir la imagen.
+*
+!app/
+!constraints.txt
+**/__pycache__/

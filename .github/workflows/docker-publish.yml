@@ -1,0 +1,136 @@
+name: Construir y publicar en Docker Hub
+
+# Cada cambio en main publica la imagen como "latest" y "sha-<commit>".
+# Cada etiqueta vX.Y.Z publica además "X.Y.Z" y "X.Y".
+# En los pull requests solo se construye y se prueba; no se publica nada.
+on:
+  push:
+    branches: [main]
+    tags: ["v*.*.*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      e2e:
+        description: "Prueba real antes de publicar: genera audio con los modelos (descarga 1,2 GB)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ${{ vars.DOCKERHUB_USERNAME }}/stable-audio-3-cpu
+  TEST_IMAGE: sa3:test
+  DESCRIPTION: "Stable Audio 3 en CPU: música con IA por CLI o API HTTP. Imagen no oficial."
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PUBLISH: ${{ github.event_name != 'pull_request' }}
+      HAS_USER: ${{ vars.DOCKERHUB_USERNAME != '' }}
+      HAS_TOKEN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || github.sha }}
+    steps:
+      - name: Descargar el código
+        uses: actions/checkout@v7
+
+      - name: Comprobar la configuración de Docker Hub
+        if: env.PUBLISH == 'true'
+        run: |
+          if [ "$HAS_USER" != "true" ] || [ "$HAS_TOKEN" != "true" ]; then
+            echo "::error::Falta la variable DOCKERHUB_USERNAME o el secreto DOCKERHUB_TOKEN (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+
+      - name: Preparar Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Iniciar sesión en Docker Hub
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Construir la imagen de prueba
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: ${{ env.TEST_IMAGE }}
+          build-args: VERSION=${{ env.VERSION }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max,ignore-error=true
+
+      - name: Pruebas rápidas
+        run: bash tests/smoke.sh "$TEST_IMAGE"
+
+      - name: Prueba real de generación
+        if: github.event_name == 'workflow_dispatch' && inputs.e2e
+        run: bash tests/e2e.sh "$TEST_IMAGE"
+
+      - name: Guardar el audio de la prueba real
+        if: github.event_name == 'workflow_dispatch' && inputs.e2e
+        uses: actions/upload-artifact@v7
+        with:
+          name: audio-de-prueba
+          path: e2e-out/*.wav
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Calcular las etiquetas
+        id: meta
+        if: env.PUBLISH == 'true'
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          # Sin esto, cada etiqueta vX.Y.Z movería también "latest".
+          flavor: |
+            latest=false
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+
+      - name: Publicar en Docker Hub
+        if: env.PUBLISH == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: VERSION=${{ env.VERSION }}
+          cache-from: type=gha
+
+      - name: Actualizar la descripción en Docker Hub
+        if: env.PUBLISH == 'true' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5.0.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ env.IMAGE }}
+          short-description: ${{ env.DESCRIPTION }}
+
+      - name: Resumen
+        if: env.PUBLISH == 'true'
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          {
+            echo "### Imagen publicada"
+            echo
+            echo '```'
+            echo "$TAGS"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
